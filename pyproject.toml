@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pshands"
+version = "0.1.0"
+description = "Read-only eyes (and, later, hands) for Probably Stolen / 深空当铺 — an MCP server over the game save."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "sanqiPanax" }]
+keywords = ["probably-stolen", "mcp", "game-ai", "easy-save", "unity"]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+pshands = "pshands.cli:main"
+pshands-mcp = "pshands.mcp_server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

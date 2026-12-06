@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# Local saves / dumps (never commit personal game data)
+saves/
+*.es3
+*.es3.bak
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# Build output for the (future) C# mod
+mod/bin/
+mod/obj/
+mod/refs/*.dll
