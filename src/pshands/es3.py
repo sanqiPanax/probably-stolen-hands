@@ -84,6 +84,9 @@ def fix_stray_backslashes(text: str) -> str:
                         out.append(text[i : i + 6])
                         i += 6
                         continue
+                    out.append("\\\\")
+                    i += 1
+                    continue
                 out.append(text[i : i + 2])
                 i += 2
                 continue
