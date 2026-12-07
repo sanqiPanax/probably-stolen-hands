@@ -35,6 +35,12 @@ namespace SpireHands
                 case "bargain_types":
                     return BargainTypes();
 
+                case "list_services":
+                    return ListServices(store);
+
+                case "act.set_service":
+                    return SetService(store, args);
+
                 case "act.open_shutter":
                     return Guarded(store, "CanStartDay", "OpenShutter", "open_shutter");
 
@@ -78,7 +84,7 @@ namespace SpireHands
 
         // UI components are singletons with an ``Instance`` property; the shop door state
         // lives on StoreShutterButton, not on PlayerStore.
-        private static readonly Dictionary<string, HashSet<string>> UiWhitelist =
+        private static readonly Dictionary<string, HashSet<string>> BuiltInUiWhitelist =
             new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase)
             {
                 ["StoreShutterButton"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -89,7 +95,64 @@ namespace SpireHands
                 {
                     "OnBargainButton", "OfferDiscount", "DemandBuyingDiscount",
                 },
+                ["StoreBedroll"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "OnClick" },
+                ["EndOfDayUIManager"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    "OpenUI", "OnEndDayButtonClick", "OnCloseButtonClick", "RefreshUI",
+                },
             };
+
+        // Extra allowed calls can be added at runtime in ``ui_whitelist.txt`` next to the DLL:
+        //     TypeName: Method1 Method2
+        // The file is re-read whenever it changes, so exploring new UI entry points does not
+        // need a rebuild or a game restart.
+        private static Dictionary<string, HashSet<string>> _uiWhitelist;
+        private static DateTime _uiWhitelistStamp;
+
+        private static string UiWhitelistPath()
+        {
+            try
+            {
+                var dir = System.IO.Path.GetDirectoryName(typeof(Actions).Assembly.Location);
+                return string.IsNullOrEmpty(dir) ? null : System.IO.Path.Combine(dir, "ui_whitelist.txt");
+            }
+            catch { return null; }
+        }
+
+        private static Dictionary<string, HashSet<string>> UiWhitelist
+        {
+            get
+            {
+                var path = UiWhitelistPath();
+                var stamp = path != null && System.IO.File.Exists(path)
+                    ? System.IO.File.GetLastWriteTimeUtc(path)
+                    : DateTime.MinValue;
+
+                if (_uiWhitelist != null && stamp == _uiWhitelistStamp) return _uiWhitelist;
+
+                var merged = new Dictionary<string, HashSet<string>>(BuiltInUiWhitelist,
+                    StringComparer.OrdinalIgnoreCase);
+                if (stamp != DateTime.MinValue)
+                {
+                    foreach (var raw in System.IO.File.ReadAllLines(path))
+                    {
+                        var line = raw.Trim();
+                        if (line.Length == 0 || line.StartsWith("#")) continue;
+                        var idx = line.IndexOf(':');
+                        if (idx <= 0) continue;
+                        var type = line.Substring(0, idx).Trim();
+                        if (!merged.TryGetValue(type, out var set))
+                            merged[type] = set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var m in line.Substring(idx + 1).Split(new[] { ' ', '\t', ',' },
+                                     StringSplitOptions.RemoveEmptyEntries))
+                            set.Add(m);
+                    }
+                }
+                _uiWhitelist = merged;
+                _uiWhitelistStamp = stamp;
+                return _uiWhitelist;
+            }
+        }
 
         /// <summary>Resolve a singleton through its ``Instance`` property or ``instance`` field.</summary>
         private static object ResolveStatic(string typeName)
@@ -174,6 +237,15 @@ namespace SpireHands
                 if (target == null) return Err($"no instance of {parts[0]}");
             }
             var value = R.Get(target, field);
+            if (value == null)
+            {
+                // singletons expose state as properties (e.g. EndOfDayUIManager.IsOpen)
+                var prop = target.GetType().GetProperty(field, F);
+                if (prop != null && prop.GetIndexParameters().Length == 0)
+                {
+                    try { value = prop.GetValue(target); } catch { value = null; }
+                }
+            }
             return new Dictionary<string, object>
             {
                 ["ok"] = value != null,
@@ -181,6 +253,70 @@ namespace SpireHands
                 ["value"] = value?.ToString(),
                 ["type"] = value?.GetType().Name,
             };
+        }
+
+        private static Dictionary<string, object> ListServices(object store)
+        {
+            var rows = new List<object>();
+            if (R.Get(store, "storeService") is IEnumerable services)
+            {
+                foreach (var s in services)
+                {
+                    rows.Add(new Dictionary<string, object>
+                    {
+                        ["id"] = R.Str(s, "id"),
+                        ["name"] = R.Str(s, "displayName"),
+                        ["cost"] = R.Int(s, "cost"),
+                        ["using"] = R.Get(s, "isUsing") is bool u && u,
+                        ["unlocked"] = R.Get(s, "unlocked") is bool un && un,
+                        ["mandatory"] = R.Get(s, "isMandatory") is bool m && m,
+                        ["cooldown"] = R.Int(s, "currentCooldown"),
+                    });
+                }
+            }
+            return new Dictionary<string, object>
+            {
+                ["ok"] = rows.Count > 0,
+                ["count"] = rows.Count,
+                ["services"] = rows,
+            };
+        }
+
+        private static Dictionary<string, object> SetService(object store, string[] args)
+        {
+            if (args.Length < 2) return Err("usage: act.set_service <serviceId> <0|1>");
+            var id = args[0];
+            var on = args[1] != "0";
+
+            object target = null;
+            if (R.Get(store, "storeService") is IEnumerable services)
+            {
+                foreach (var s in services)
+                {
+                    var sid = R.Str(s, "id");
+                    if (sid != null && sid.Equals(id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        target = s;
+                        break;
+                    }
+                }
+            }
+            if (target == null) return Err($"service '{id}' not found; try op 'list_services'");
+
+            if (R.Get(target, "isMandatory") is bool mandatory && mandatory && !on)
+                return Err($"service '{id}' is mandatory and cannot be turned off");
+            if (R.Get(target, "unlocked") is bool unlocked && !unlocked)
+                return Err($"service '{id}' is not unlocked yet");
+
+            var mgr = ResolveStatic("EndOfDayUIManager");
+            if (mgr == null) return Err("EndOfDayUIManager is not in the scene");
+
+            var r = TryCall(mgr, "OnToggled", target, on);
+            if (r is Exception ex) return Err($"set_service {id}: {ex.GetType().Name}: {ex.Message}");
+
+            var d = Ok($"set_service {id}={(on ? "on" : "off")}");
+            d["using_now"] = R.Get(target, "isUsing");
+            return d;
         }
 
         // ---------- read-only ----------

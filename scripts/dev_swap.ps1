@@ -9,7 +9,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $src = Join-Path $repo 'mod\bin\Release\SpireHands.dll'
-$dst = 'E:\steam\steamapps\common\Probably Stolen\Mods\SpireHands\SpireHands.dll'
+$modOut = 'E:\steam\steamapps\common\Probably Stolen\Mods\SpireHands'
+$dst = Join-Path $modOut 'SpireHands.dll'
+
+# Anything listed here is copied along with the DLL (whitelist is hot-reloadable).
+$extra = @('manifest.xml', 'ui_whitelist.txt')
 
 function Say([string]$text) { Write-Host ('[{0}] {1}' -f (Get-Date -Format 'HH:mm:ss'), $text) }
 
@@ -31,6 +35,11 @@ for ($i = 0; $i -lt 15; $i++) {
     catch { Start-Sleep -Seconds 2 }
 }
 if (-not $ok) { throw "could not overwrite $dst (still locked?)" }
+
+foreach ($name in $extra) {
+    $from = Join-Path (Join-Path $repo 'mod') $name
+    if (Test-Path $from) { Copy-Item $from (Join-Path $modOut $name) -Force }
+}
 
 Say ('swapped, hash=' + (Get-FileHash $dst -Algorithm SHA256).Hash.Substring(0, 16))
 

@@ -30,7 +30,7 @@ def ask(op: str) -> str:
 
 def main() -> int:
     argv = sys.argv[1:]
-    takes_args = ("act.", "call", "read")
+    takes_args = ("act.", "call", "read", "ui")
     if len(argv) > 1 and argv[0].lower().startswith(takes_args):
         ops = [" ".join(argv)]          # act.bargain SellRaise 25 / call BeginDay -> one line
     else:
