@@ -21,6 +21,10 @@ requests = [
      "params": {"name": "list_items", "arguments": {"area": "showcase", "limit": 5}}},
     {"jsonrpc": "2.0", "id": 6, "method": "tools/call",
      "params": {"name": "read_state", "arguments": {"include_items": False}}},
+    {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+     "params": {"name": "live_status", "arguments": {}}},
+    {"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+     "params": {"name": "read_state", "arguments": {"source": "live"}}},
 ]
 
 payload = "\n".join(json.dumps(r, ensure_ascii=False) for r in requests) + "\n"

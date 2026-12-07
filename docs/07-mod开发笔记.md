@@ -119,3 +119,44 @@ python scripts/probe_mod.py
 ```
 
 看到 `ping: ok=True ready=True` 就说明内存通道通了。
+
+## 9. M1 实测记录（2026-12-07）
+
+环境：游戏 0.46D，载入 `save_7`（第 108 天），mod 已授权、开发者模式开。
+
+```
+[ModLoader] Loading: SpireHands.dll
+[SpireHands] init
+[SpireHands] listening on tcp://127.0.0.1:47311
+[ModLoader]   Initialized: SpireHands / 店主是伪人 v0.1.0
+[ModLoader] audit: spirehands v0.1.0 source=Local running=True trust=Match
+            caps=network, reflection-external hash=834baa52…
+```
+
+交叉校验（`scripts/verify_m1.py`，内存 vs `save_7.es3`）：
+
+| 字段 | 内存 | 存档 |
+|---|---:|---:|
+| day | 108 | 108 |
+| cash | 30458 | 30458 |
+| wild_favor | 164 | 164 |
+| rent_due_in | 4 | 4 |
+| rent_amount | 826 | 826 |
+| evidence | 2 | 2 |
+| crime_now_total | 0 | 0 |
+| rep:LOWER_LEVEL | 103.76 | 103.76 |
+| rep:UPPER_LEVEL | 160.68 | 160.68 |
+| rep:SECURITY | 35.9 | 35.9 |
+| rep:BLACK_MARKET | 185.83 | 185.83 |
+| rep:REVOLUTION | 32.83 | 32.83 |
+
+**12/12 一致**，M1 验收通过。
+
+顺带确认：`PlayerStore.instance` 在**主菜单为 null**，只有载入存档后才被创建——
+所以 `dump` 在 `ready` 为 false 时要给可读的提示，别让调用方以为拿到了 0。
+
+## 10. 下一步（M2）要验证的第一件事
+
+`PlayerStore.SellItem(GameItem)` 这类函数是否要求对应 UI 面板已打开。
+如果要求，就得退化成「Harmony 拦截按钮 OnClick」；`Can*` 系列可以先用来自查前置条件。
+

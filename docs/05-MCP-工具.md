@@ -38,11 +38,18 @@ PYTHONPATH=F:/DoGame/ProbablyStolenHands/src python -m pshands.mcp_server --demo
 | 工具 | 用途 | 参数 |
 |---|---|---|
 | `list_saves` | 列出所有存档（槽位/天数/现金/修改时间） | 无 |
-| `day_report` | 一页中文日报（钱、房租、证据、声望、库存） | `save?` |
-| `read_state` | 规范化状态 JSON | `save?`, `include_items?` |
+| `day_report` | 一页中文日报（钱、房租、证据、声望、库存） | `save?`, `source?` |
+| `read_state` | 规范化状态 JSON | `save?`, `source?`, `include_items?` |
 | `list_items` | 按估值排序的物品清单 | `save?`, `area?`, `min_unit_value?`, `limit?` |
+| `live_status` | 游戏是否在跑 / mod 是否加载 / 存档是否进内存 | 无 |
 
-`save` 省略时取**最新修改**的存档。
+`save` 省略时取**最新修改**的存档；`source` 取 `"save"`（默认）或 `"live"`。
+
+`source: "live"` 会连 `127.0.0.1:47311`（游戏内的 mod），拿到的是**实时内存**。
+游戏没开或 mod 未启用时返回可读的错误，不会崩。
+
+> 注意：`live` 目前没有库存明细（`list_items` 只支持存档源），
+> 也不含 `perks` 等存档里才有的字段——M1 的 dump 只覆盖经营/风险/顾客在场状态。
 
 ## 输出样例
 

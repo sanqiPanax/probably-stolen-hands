@@ -28,6 +28,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
+from . import live as live_mod
 from . import state as state_mod
 
 try:  # pragma: no cover
@@ -49,13 +50,18 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "day_report",
         "description": (
-            "One-page Chinese briefing for a save: day, cash, rent due, evidence/crime, "
-            "reputation, inventory totals and the most valuable items."
+            "One-page Chinese briefing for a save or for the live game: day, cash, rent due, "
+            "evidence/crime, reputation, inventory totals and the most valuable items."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "save": {"type": "string", "description": "Save file path (default: newest)"}
+                "save": {"type": "string", "description": "Save file path (default: newest)"},
+                "source": {
+                    "type": "string",
+                    "enum": ["save", "live"],
+                    "description": "save = read the file (default); live = ask the running game",
+                },
             },
             "additionalProperties": False,
         },
@@ -70,13 +76,26 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "save": {"type": "string", "description": "Save file path (default: newest)"},
+                "source": {
+                    "type": "string",
+                    "enum": ["save", "live"],
+                    "description": "save = read the file (default); live = ask the running game",
+                },
                 "include_items": {
                     "type": "boolean",
-                    "description": "Include every item stack (large). Default false.",
+                    "description": "Save source only: include every item stack (large). Default false.",
                 },
             },
             "additionalProperties": False,
         },
+    },
+    {
+        "name": "live_status",
+        "description": (
+            "Is the game running with the SpireHands mod loaded? Returns ping details "
+            "(store_loaded tells you whether a save is actually in memory)."
+        ),
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
         "name": "list_items",
@@ -123,15 +142,31 @@ def _tool_list_saves(_: dict) -> str:
 
 
 def _tool_day_report(args: dict) -> str:
+    if (args.get("source") or "save") == "live":
+        return state_mod.day_report(live_mod.LiveClient().dump())
     st = state_mod.load_state(_resolve(args.get("save")), include_items=True)
     return state_mod.day_report(st)
 
 
 def _tool_read_state(args: dict) -> str:
+    if (args.get("source") or "save") == "live":
+        return json.dumps(live_mod.LiveClient().dump(), ensure_ascii=False, indent=1)
     st = state_mod.load_state(
         _resolve(args.get("save")), include_items=bool(args.get("include_items", False))
     )
     return json.dumps(st, ensure_ascii=False, indent=1)
+
+
+def _tool_live_status(_: dict) -> str:
+    client = live_mod.LiveClient()
+    try:
+        pong = client.ping()
+    except live_mod.LiveUnavailable as exc:
+        return f"offline: {exc}"
+    return json.dumps(pong, ensure_ascii=False, indent=1) + (
+        "\n(save loaded in memory)" if pong.get("store_loaded") else
+        "\n(mod is up but no save is loaded — load one from the main menu)"
+    )
 
 
 def _tool_list_items(args: dict) -> str:
@@ -162,6 +197,7 @@ HANDLERS = {
     "day_report": _tool_day_report,
     "read_state": _tool_read_state,
     "list_items": _tool_list_items,
+    "live_status": _tool_live_status,
 }
 
 
