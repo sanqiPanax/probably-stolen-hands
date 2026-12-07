@@ -70,7 +70,33 @@ namespace SpireHands
                     return Guarded(store, "CanBuyItemFromTable", "BuyAllItemFromTable", "buy_all");
 
                 case "act.dismiss_client":
-                    return Call(store, "DismissCurrentClient", "dismiss_client", false, true, false);
+                {
+                    // The in-game button is "遣散当前顾客并呼叫下一位":
+                    //   PlayerStore.TryPlayerDismissCurrentClient(callNextWhenPossible)
+                    var next = args.Length == 0 || args[0] != "0";
+                    var r = TryCall(store, "TryPlayerDismissCurrentClient", next);
+                    if (r is Exception ex)
+                        return Err($"dismiss_client: {ex.GetType().Name}: {ex.Message}");
+                    var d = Ok($"dismiss_client (call_next={next})");
+                    d["after"] = Status(store);
+                    return d;
+                }
+
+                case "act.advance_dialog":
+                    return AdvanceDialog();
+
+                case "act.choose":
+                    return ChooseDialog(args);
+
+                case "act.call_next":
+                {
+                    var r = TryCall(store, "TryCallNextClient");
+                    if (r is Exception ex)
+                        return Err($"call_next: {ex.GetType().Name}: {ex.Message}");
+                    var d = Ok("call_next");
+                    d["after"] = Status(store);
+                    return d;
+                }
 
                 case "act.bargain":
                     return Bargain(args);
@@ -178,11 +204,13 @@ namespace SpireHands
             var target = ResolveStatic(typeName);
             if (target == null) return Err($"{typeName}.Instance is null (component not in scene)");
 
-            var ints = new List<object>();
+            // Numbers become ints, everything else stays a string — so UI methods that take
+            // identifiers (e.g. OnChemRecipeSelected(String)) can be called too.
+            var argv = new List<object>();
             for (int i = 2; i < args.Length; i++)
-                if (int.TryParse(args[i], out var v)) ints.Add(v);
+                argv.Add(int.TryParse(args[i], out var v) ? (object)v : args[i]);
 
-            var r = TryCall(target, method, ints.ToArray());
+            var r = TryCall(target, method, argv.ToArray());
             if (r is Exception ex) return Err($"{typeName}.{method}: {ex.GetType().Name}: {ex.Message}");
             return new Dictionary<string, object>
             {
@@ -253,6 +281,69 @@ namespace SpireHands
                 ["value"] = value?.ToString(),
                 ["type"] = value?.GetType().Name,
             };
+        }
+
+        /// <summary>
+        /// Dialog bubbles advance through a click handler that stores a plain Action.
+        /// Invoking that Action is equivalent to the player clicking, without synthesising input.
+        /// </summary>
+        private static Dictionary<string, object> AdvanceDialog()
+        {
+            var t = R.Type("DialogBubbleClickAdvance");
+            if (t == null) return Err("DialogBubbleClickAdvance not found");
+            var objs = UnityEngine.Object.FindObjectsOfType(t);
+            int invoked = 0;
+            foreach (var o in objs)
+            {
+                if (R.Get(o, "onClick") is Action action)
+                {
+                    action.Invoke();
+                    invoked++;
+                }
+            }
+            return new Dictionary<string, object>
+            {
+                ["ok"] = invoked > 0,
+                ["advanced"] = invoked,
+                ["error"] = invoked == 0 ? "no clickable dialog bubble in scene" : null,
+            };
+        }
+
+        /// <summary>
+        /// Answer a modal that uses choice bubbles ("是 / 否"). Each bubble wraps a Unity Button;
+        /// index 0 is the first option as laid out by the game.
+        /// </summary>
+        private static Dictionary<string, object> ChooseDialog(string[] args)
+        {
+            if (args.Length == 0) return Err("usage: act.choose <index>");
+            if (!int.TryParse(args[0], out var want)) return Err("index must be a number");
+
+            var t = R.Type("DialogChoiceBubble");
+            if (t == null) return Err("DialogChoiceBubble not found");
+
+            var objs = UnityEngine.Object.FindObjectsOfType(t);
+            var found = new List<string>();
+            int clicked = 0;
+            foreach (var o in objs)
+            {
+                var idx = R.Int(o, "index", -1);
+                found.Add(idx.ToString());
+                if (idx != want) continue;
+                if (R.Get(o, "button") is UnityEngine.UI.Button btn)
+                {
+                    btn.onClick.Invoke();
+                    clicked++;
+                }
+            }
+
+            if (clicked == 0)
+                return new Dictionary<string, object>
+                {
+                    ["ok"] = false,
+                    ["error"] = "no choice bubble with that index",
+                    ["found_indexes"] = found,
+                };
+            return new Dictionary<string, object> { ["ok"] = true, ["clicked"] = clicked, ["index"] = want };
         }
 
         private static Dictionary<string, object> ListServices(object store)

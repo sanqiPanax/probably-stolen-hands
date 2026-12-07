@@ -1,15 +1,6 @@
-# UI 方法白名单（热加载：改完保存即可生效，不需要重启游戏）
-# 格式： 类型名: 方法名 方法名
-# 井号开头是注释。
-#
-# 只允许这里列出的方法被 `ui <Type> <Method>` 调用。
-# 目的：探索 UI 入口时不用改代码、不用重启，同时避免手滑调到危险方法。
-
 StoreShutterButton: OnClick OpenShutter CloseShutter ToggleShutterDoor ForceImmediateClose
 StoreBedroll: OnClick
 EndOfDayUIManager: OpenUI OnEndDayButtonClick OnCloseButtonClick RefreshUI
 BargainUIManager: OnBargainButton OfferDiscount DemandBuyingDiscount
-
-# 待补（做到 M2.2/M2.3 时逐个放开）：
-# ChemFinisherUIManager: OpenUI OnChemRecipeSelected HideUI
-# StoreClientCounter: ...
+StoreUIManager: OpenTabletUI OpenDebtsUI OpenServiceUI CloseAllUI CloseUI
+ChemFinisherUIManager: OpenUI OnChemRecipeSelected HideUI
