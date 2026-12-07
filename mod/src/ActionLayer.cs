@@ -41,6 +41,9 @@ namespace SpireHands
                 case "list_inventory":
                     return Inventory.List(60);
 
+                case "debug_inv":
+                    return Inventory.Debug();
+
                 case "demand_scan":
                     return Inventory.DemandScan(store, 40);
 
