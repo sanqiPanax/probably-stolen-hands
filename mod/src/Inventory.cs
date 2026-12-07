@@ -174,27 +174,67 @@ namespace SpireHands
             };
         }
 
-        /// <summary>Ask the game itself which of my items the current customer would buy.</summary>
+        /// <summary>
+        /// Which of my items the current customer would buy.
+        ///
+        /// Uses ``StoreClient.IsClientBuyingThisItem(item, ignoreContents)`` — a pure predicate on
+        /// the client's buy lists — instead of ``PlayerStore.CanSellThisItem``. The latter returns
+        /// False for everything unless the back counter already holds at least one item
+        /// (``if (backInvinvElement.childItems.Count == 0) return false``), which makes it useless
+        /// for the question "what should I put out?".
+        /// </summary>
         public static Dictionary<string, object> DemandScan(object store, int limit)
         {
+            var client = ClientBlueprint(store);
             var wanted = new List<object>();
             int scanned = 0;
-            foreach (var area in Areas())
+
+            if (client != null)
             {
-                foreach (var item in area.Items)
+                foreach (var area in Areas())
                 {
-                    scanned++;
-                    if (Actions.SafeCall(store, "CanSellThisItem", item, true) is bool b && b)
+                    foreach (var item in area.Items)
                     {
+                        scanned++;
+                        if (!(Actions.SafeCall(client, "IsClientBuyingThisItem", item, true) is bool buying && buying))
+                            continue;
+
                         var d = Describe(item);
                         d["area"] = area.Name;
+                        d["affordable"] = Affordable(client, item);
                         wanted.Add(d);
                         if (wanted.Count >= limit) break;
                     }
+                    if (wanted.Count >= limit) break;
                 }
-                if (wanted.Count >= limit) break;
             }
-            return new Dictionary<string, object> { ["ok"] = true, ["scanned"] = scanned, ["wanted"] = wanted };
+
+            return new Dictionary<string, object>
+            {
+                ["ok"] = client != null,
+                ["client"] = R.Str(client, "displayName"),
+                ["faction"] = R.Str(client, "clientFaction"),
+                ["scanned"] = scanned,
+                ["wanted"] = wanted,
+                ["error"] = client == null ? "no client in the shop (call_next first)" : null,
+            };
+        }
+
+        /// <summary>``PlayerStore.currentClientInstance.GetClientBlueprint()`` — the StoreClient template.</summary>
+        public static object ClientBlueprint(object store)
+        {
+            var instance = R.Get(store, "currentClientInstance");
+            if (instance == null) return null;
+            var bp = Actions.SafeCall(instance, "GetClientBlueprint");
+            return bp is Exception ? null : bp;
+        }
+
+        /// <summary>True / False / null (unknown) — whether the client can still afford this item.</summary>
+        private static bool? Affordable(object client, object item)
+        {
+            if (R.Get(client, "useClientBudget") is bool uses && !uses) return true;
+            var r = Actions.SafeCall(client, "HasBudgetLeftToBuy", item);
+            return r is bool b ? b : (bool?)null;
         }
 
         public static object Find(int uniqueId)
@@ -221,7 +261,15 @@ namespace SpireHands
         {
             foreach (var (name, inv) in AreaInventories())
             {
-                if (!string.Equals(name, areaName, StringComparison.OrdinalIgnoreCase)) continue;
+                var ident = R.Str(inv, "identifier");
+                bool match = string.Equals(name, areaName, StringComparison.OrdinalIgnoreCase)
+                          || string.Equals(ident, areaName, StringComparison.OrdinalIgnoreCase)
+                          // "backInv" is the identifier of the property "backInvinv"; match either
+                          || (areaName.StartsWith("back", StringComparison.OrdinalIgnoreCase)
+                              && name.StartsWith("back", StringComparison.OrdinalIgnoreCase)
+                              && name.EndsWith("Counter", StringComparison.OrdinalIgnoreCase) == false
+                              && ident != null && ident.StartsWith("back", StringComparison.OrdinalIgnoreCase));
+                if (!match) continue;
                 var raw = R.Get(inv, "items") ?? R.Get(inv, "childItems");
                 if (raw is IEnumerable seq) return seq.Cast<object>().Count(x => x != null);
             }
