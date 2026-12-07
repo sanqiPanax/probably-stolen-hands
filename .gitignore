@@ -23,3 +23,7 @@ desktop.ini
 mod/bin/
 mod/obj/
 mod/refs/*.dll
+
+# .NET tool build output
+tools/**/bin/
+tools/**/obj/

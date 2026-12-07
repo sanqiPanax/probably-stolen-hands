@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Manifest>
+  <ID>spirehands</ID>
+  <Name>SpireHands / 店主是伪人</Name>
+  <Author>sanqiPanax</Author>
+  <ModVersion>0.1.0</ModVersion>
+  <Description>Read-only bridge for an external brain: dumps the live shop state (day, cash, rent, evidence, crime, reputation, client presence) as JSON over 127.0.0.1:47311. Never writes to the game, never changes rules.</Description>
+  <GameVersions>
+    <Version>0.46</Version>
+  </GameVersions>
+  <Prerequisites />
+  <Assemblies>
+    <Assembly>SpireHands.dll</Assembly>
+  </Assemblies>
+  <!-- Declared because the mod scanner detects both:
+       network  = opens a loopback TCP listener (127.0.0.1:47311)
+       reflection-external = reads game internals through reflection
+       threads  = runs socket threads in the background -->
+  <Capabilities>
+    <Capability>network</Capability>
+    <Capability>reflection-external</Capability>
+    <Capability>threads</Capability>
+  </Capabilities>
+</Manifest>
