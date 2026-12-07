@@ -154,13 +154,22 @@ namespace SpireHands
         public static Dictionary<string, object> List(int perAreaLimit)
         {
             var areas = Areas();
-            var payload = areas.Select(a => new Dictionary<string, object>
+            var payload = areas.Select(a =>
             {
-                ["area"] = a.Name,
-                ["count"] = a.Items.Count,
-                ["raw_count"] = a.RawCount,
-                ["member"] = a.Member,
-                ["items"] = a.Items.Take(perAreaLimit).Select(Describe).ToList(),
+                var shape = R.Get(a.Inventory, "inventoryShape");
+                return new Dictionary<string, object>
+                {
+                    ["area"] = a.Name,
+                    ["count"] = a.Items.Count,
+                    ["raw_count"] = a.RawCount,
+                    ["member"] = a.Member,
+                    // Enough for the caller to reason about space: is there a free cell at all,
+                    // and how big is the grid. Shape-level fit is act.can_accept's job.
+                    ["has_free_cell"] = Actions.SafeCall(a.Inventory, "HasFreeCell") is bool free ? free : (object)null,
+                    ["grid_w"] = shape == null ? 0 : R.Int(shape, "width"),
+                    ["grid_h"] = shape == null ? 0 : R.Int(shape, "height"),
+                    ["items"] = a.Items.Take(perAreaLimit).Select(Describe).ToList(),
+                };
             }).ToList();
 
             int total = areas.Sum(a => a.Items.Count);

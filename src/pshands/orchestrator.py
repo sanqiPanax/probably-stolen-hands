@@ -145,16 +145,37 @@ class Orchestrator:
             "delta": (after or 0) - (before or 0),
         }
 
-    def serve_client(self, markup: int | None = 10) -> dict[str, Any]:
-        """One customer: drain dialog -> ask what they want -> sell -> let them go."""
+    def buy_client_offer(self) -> dict[str, Any]:
+        """Buy whatever the customer is offering.
+
+        The mod checks ``GraphUtils.CanAccept`` before spending money and stores each purchase
+        itself, so a full inventory shows up as ``error: does not fit`` instead of "paid, goods
+        still on the table".
+        """
+        return self.live.ask("act.buy_client_offer")
+
+    def serve_client(self, markup: int | None = 10, buy: bool = True) -> dict[str, Any]:
+        """One customer: buy their offer -> drain dialog -> ask what they want -> sell -> let go."""
         client = self.dump().get("client", {})
         if not client.get("arrived"):
             return {"outcome": "no_client"}
 
+        bought = None
+        if buy and self.status().get("can_buy_from_table"):
+            reply = self.buy_client_offer()
+            if reply.get("bought"):
+                bought = {
+                    "count": reply.get("bought"),
+                    "spent": reply.get("cash_spent"),
+                    "items": [i.get("name") for i in reply.get("items", []) if i.get("stored")],
+                    "failed": [i for i in reply.get("items", []) if i.get("error")],
+                }
+                self.log(f"  买入 {bought['items']}  -{bought['spent']}")
+
         self.drain_dialog()
         wanted = self.demand().get("wanted") or []
         if not wanted:
-            return {"outcome": "no_demand", "client": client.get("display_name")}
+            return {"outcome": "no_demand", "client": client.get("display_name"), "bought": bought}
 
         wanted.sort(key=lambda w: w.get("value") or 0, reverse=True)
         ids = [w["unique_id"] for w in wanted[:3]]
@@ -163,12 +184,14 @@ class Orchestrator:
             "outcome": "sold" if result.get("ok") else "sell_failed",
             "client": client.get("display_name"),
             "items": [w.get("name") for w in wanted[:3]],
+            "bought": bought,
             **result,
         }
 
     # ------------------------------------------------------------------ day
 
-    def run_day(self, markup: int | None = 10, max_clients: int = 20, max_idle: int = 5) -> dict[str, Any]:
+    def run_day(self, markup: int | None = 10, max_clients: int = 20, max_idle: int = 5,
+                buy: bool = True) -> dict[str, Any]:
         """Serve customers until nobody wants anything, then close the shop. Does NOT end the day.
 
         ``max_idle`` stops the loop after that many consecutive customers with no matching demand:
@@ -177,7 +200,7 @@ class Orchestrator:
         """
         self.ensure_open()
         start_cash = self.status().get("cash")
-        served = sold = 0
+        served = sold = bought_total = 0
         idle = 0
         log: list[dict[str, Any]] = []
 
@@ -186,8 +209,10 @@ class Orchestrator:
                 self.log("  没有顾客了，收工")
                 break
             served += 1
-            result = self.serve_client(markup)
+            result = self.serve_client(markup, buy=buy)
             log.append(result)
+            if result.get("bought"):
+                bought_total += result["bought"]["count"] or 0
             if result["outcome"] == "sold":
                 sold += 1
                 idle = 0
@@ -205,6 +230,7 @@ class Orchestrator:
         return {
             "served": served,
             "sold": sold,
+            "bought": bought_total,
             "cash_start": start_cash,
             "cash_end": closed.get("cash"),
             "delta": (closed.get("cash") or 0) - (start_cash or 0),

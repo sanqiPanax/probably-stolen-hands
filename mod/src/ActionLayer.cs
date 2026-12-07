@@ -134,6 +134,26 @@ namespace SpireHands
                     return d;
                 }
 
+                // ---------- buying ----------
+
+                case "act.buy_offer":
+                    return BuyOffer(args, onlyThis: true);
+
+                case "act.buy_client_offer":
+                    return BuyOffer(args, onlyThis: false);
+
+                case "act.can_accept":
+                    return CanAcceptCheck(args);
+
+                case "act.stash_hidden":
+                    return MoveToStorage(args, "hiddenElement", "stash_hidden", true);
+
+                case "act.unstash":
+                    return MoveToStorage(args, "invElement", "unstash", true);
+
+                case "act.move_to_trash":
+                    return MoveItem(args, "MoveItemToTrash", "move_to_trash", null);
+
                 case "act.begin_day":
                     // OpenShutter() only plays the shutter animation; BeginDay() is the real transition.
                     return Guarded(store, "CanStartDay", "BeginDay", "begin_day");
@@ -165,6 +185,7 @@ namespace SpireHands
                 {
                     // The in-game button is "遣散当前顾客并呼叫下一位":
                     //   PlayerStore.TryPlayerDismissCurrentClient(callNextWhenPossible)
+                    PlacedByUs.Clear();
                     var next = args.Length == 0 || args[0] != "0";
                     var r = TryCall(store, "TryPlayerDismissCurrentClient", next);
                     if (r is Exception ex)
@@ -182,6 +203,7 @@ namespace SpireHands
 
                 case "act.call_next":
                 {
+                    PlacedByUs.Clear();          // new customer, new table state
                     var r = TryCall(store, "TryCallNextClient");
                     if (r is Exception ex)
                         return Err($"call_next: {ex.GetType().Name}: {ex.Message}");
@@ -255,6 +277,161 @@ namespace SpireHands
             return d;
         }
 
+        // ---------- buying + storage ----------
+
+        /// <summary>Item ids the mod itself put on the negotiation table (so we never "buy" our own goods).</summary>
+        private static readonly HashSet<int> PlacedByUs = new HashSet<int>();
+
+        private static object EmporiumMember(string name)
+            => R.Get(ResolveStatic("EmporiumEntry"), name);
+
+        private static object MainInventory() => EmporiumMember("invElement");
+        private static object HiddenInventory() => EmporiumMember("hiddenElement");
+        private static object BackCounterInventory() => EmporiumMember("backInvinvElement");
+
+        /// <summary>
+        /// Buy the customer's offer.
+        ///
+        /// ``PlayerStore.CanBuyItemFromTable()`` only checks "client allows selling", "the table is
+        /// non-empty" and "cash is enough" — **it does not check whether the goods fit**. And
+        /// ``BuyItem`` deducts the money *before* moving the item, discarding the
+        /// ``GraphUtils.TryAcceptAll`` result. So a full grid means "paid, goods still on the
+        /// table". We therefore ask ``GraphUtils.CanAccept`` first and never buy what cannot be
+        /// stored.
+        /// </summary>
+        private static Dictionary<string, object> BuyOffer(string[] args, bool onlyThis)
+        {
+            var store = R.Static("PlayerStore", "instance");
+            var back = BackCounterInventory();
+            var main = MainInventory();
+            if (back == null || main == null) return Err("EmporiumEntry is not in the scene");
+
+            int? wantedUid = null;
+            if (onlyThis)
+            {
+                if (args.Length == 0 || !int.TryParse(args[0], out var uid))
+                    return Err("usage: act.buy_offer <uniqueId>");
+                wantedUid = uid;
+            }
+
+            var offers = new List<object>();
+            if (R.Get(back, "items") is IEnumerable seq)
+                foreach (var it in seq)
+                    if (it != null) offers.Add(it);
+
+            if (offers.Count == 0) return Err("nothing on the negotiation table");
+
+            var rows = new List<object>();
+            int boughtCount = 0, cashSpent = 0;
+
+            foreach (var item in offers)
+            {
+                var itemUid = R.Int(item, "uniqueId", -1);
+                if (wantedUid.HasValue && wantedUid.Value != itemUid) continue;
+                if (PlacedByUs.Contains(itemUid))
+                {
+                    rows.Add(new Dictionary<string, object> { ["unique_id"] = itemUid, ["skipped"] = "our own item" });
+                    continue;
+                }
+
+                var name = R.Str(item, "name");
+                var price = R.Int(item, "unitValue");
+
+                bool fits = TryCallStatic("GraphUtils", "CanAccept", main, item) is bool ok && ok;
+                if (!fits)
+                {
+                    rows.Add(new Dictionary<string, object>
+                    {
+                        ["unique_id"] = itemUid, ["name"] = name, ["price"] = price,
+                        ["error"] = "does not fit in the main inventory (free space / shape)",
+                    });
+                    continue;
+                }
+
+                var buy = TryCall(store, "BuyItem", item);
+                if (buy is Exception bex)
+                {
+                    rows.Add(new Dictionary<string, object>
+                    {
+                        ["unique_id"] = itemUid, ["name"] = name, ["error"] = bex.GetType().Name + ": " + bex.Message,
+                    });
+                    continue;
+                }
+
+                // BuyItem already tries to store the item, but only when the game option
+                // "move bought items to inventory" is on. Finish the job ourselves.
+                bool stored = true;
+                if (R.Get(item, "parentInventory") == back)
+                {
+                    var accepted = TryCallStatic("GraphUtils", "TryAcceptAll", main, item, -1);
+                    stored = accepted is int n && n > 0;
+                }
+
+                boughtCount++;
+                cashSpent += price;
+                rows.Add(new Dictionary<string, object>
+                {
+                    ["unique_id"] = itemUid, ["name"] = name, ["price"] = price, ["stored"] = stored,
+                });
+            }
+
+            var d = Ok(onlyThis ? "buy_offer" : "buy_client_offer");
+            d["bought"] = boughtCount;
+            d["cash_spent"] = cashSpent;
+            d["items"] = rows;
+            d["cash"] = R.Int(store, "playerCash");
+            return d;
+        }
+
+        /// <summary>Ask the game whether an item fits: main inventory, or hidden storage.</summary>
+        private static Dictionary<string, object> CanAcceptCheck(string[] args)
+        {
+            if (args.Length == 0 || !int.TryParse(args[0], out var uid))
+                return Err("usage: act.can_accept <uniqueId> [hidden]");
+
+            bool hidden = args.Length > 1 && args[1].Equals("hidden", StringComparison.OrdinalIgnoreCase);
+            var item = Inventory.Find(uid);
+            if (item == null) return Err($"no item with uniqueId {uid}");
+
+            var target = hidden ? HiddenInventory() : MainInventory();
+            if (target == null) return Err("EmporiumEntry is not in the scene");
+
+            var fits = TryCallStatic("GraphUtils", "CanAccept", target, item);
+            return new Dictionary<string, object>
+            {
+                ["ok"] = true,
+                ["unique_id"] = uid,
+                ["name"] = R.Str(item, "name"),
+                ["target"] = hidden ? "hidden" : "inv",
+                ["fits"] = fits is bool b && b,
+                ["error_detail"] = fits is Exception ex ? ex.Message : null,
+            };
+        }
+
+        /// <summary>Move an item into a specific EmporiumEntry storage (hidden closet / main inventory).</summary>
+        private static Dictionary<string, object> MoveToStorage(string[] args, string storageMember,
+            string label, bool requireFit)
+        {
+            if (args.Length == 0 || !int.TryParse(args[0], out var uid))
+                return Err($"usage: act.{label} <uniqueId>");
+
+            var item = Inventory.Find(uid);
+            if (item == null) return Err($"no item with uniqueId {uid}");
+            var target = EmporiumMember(storageMember);
+            if (target == null) return Err("EmporiumEntry is not in the scene");
+
+            if (requireFit && !(TryCallStatic("GraphUtils", "CanAccept", target, item) is bool ok && ok))
+                return Err($"{label}: item does not fit in {storageMember}");
+
+            var accepted = TryCallStatic("GraphUtils", "TryAcceptAll", target, item, -1);
+            if (accepted is Exception aex) return Err($"{label}: {aex.GetType().Name}: {aex.Message}");
+
+            var d = Ok($"{label} {uid}");
+            d["accepted"] = accepted;
+            d["area_now"] = Inventory.AreaOf(uid);
+            return d;
+        }
+
         /// <summary>Call a method on a static type (``ModHelper`` is a static facade).</summary>
         private static object TryCallStatic(string typeName, string method, params object[] args)
         {
@@ -302,6 +479,7 @@ namespace SpireHands
             }
 
             var notify = TryCall(store, "PlacedItemForSelling", item);
+            PlacedByUs.Add(uid);
             var d = Ok($"place_for_sale {uid}");
             d["via"] = via;
             d["notify"] = notify is Exception nex ? nex.GetType().Name + ": " + nex.Message : "ok";
