@@ -16,7 +16,10 @@ namespace SpireHands
         private const BindingFlags F =
             BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
 
-        public static bool IsAction(string op) => op.StartsWith("act.", StringComparison.OrdinalIgnoreCase);
+        public static bool IsAction(string op) =>
+            op.StartsWith("act.", StringComparison.OrdinalIgnoreCase) ||
+            op.Equals("call", StringComparison.OrdinalIgnoreCase) ||
+            op.Equals("ui", StringComparison.OrdinalIgnoreCase);
 
         public static Dictionary<string, object> Dispatch(string op, string[] args)
         {
@@ -34,6 +37,22 @@ namespace SpireHands
 
                 case "act.open_shutter":
                     return Guarded(store, "CanStartDay", "OpenShutter", "open_shutter");
+
+                case "act.begin_day":
+                    // OpenShutter() only plays the shutter animation; BeginDay() is the real transition.
+                    return Guarded(store, "CanStartDay", "BeginDay", "begin_day");
+
+                case "act.shutter_opened":
+                    return Guarded(store, "CanStartDay", "OnShutterOpened", "shutter_opened");
+
+                case "call":
+                    return WhitelistedCall(store, args);
+
+                case "ui":
+                    return WhitelistedUiCall(args);
+
+                case "read":
+                    return ReadField(store, args);
 
                 case "act.end_day":
                     return Guarded(store, "CanEndDay", "EndDay", "end_day");
@@ -53,6 +72,115 @@ namespace SpireHands
                 default:
                     return Err("unknown op: " + op);
             }
+        }
+
+        // ---------- UI layer (the real entry points live here) ----------
+
+        // UI components are singletons with an ``Instance`` property; the shop door state
+        // lives on StoreShutterButton, not on PlayerStore.
+        private static readonly Dictionary<string, HashSet<string>> UiWhitelist =
+            new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["StoreShutterButton"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    "OnClick", "OpenShutter", "CloseShutter", "ToggleShutterDoor", "ForceImmediateClose",
+                },
+                ["BargainUIManager"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    "OnBargainButton", "OfferDiscount", "DemandBuyingDiscount",
+                },
+            };
+
+        /// <summary>Resolve a singleton through its ``Instance`` property or ``instance`` field.</summary>
+        private static object ResolveStatic(string typeName)
+        {
+            var t = R.Type(typeName);
+            if (t == null) return null;
+            var prop = t.GetProperty("Instance", F) ?? t.GetProperty("instance", F);
+            if (prop != null) return prop.GetValue(null);
+            var field = t.GetField("instance", F) ?? t.GetField("Instance", F);
+            return field?.GetValue(null);
+        }
+
+        private static Dictionary<string, object> WhitelistedUiCall(string[] args)
+        {
+            if (args.Length < 2) return Err("usage: ui <TypeName> <Method> [intArg...]");
+            var typeName = args[0];
+            var method = args[1];
+            if (!UiWhitelist.TryGetValue(typeName, out var allowed))
+                return Err($"'{typeName}' is not in the UI whitelist");
+            if (!allowed.Contains(method))
+                return Err($"'{typeName}.{method}' is not in the UI whitelist");
+
+            var target = ResolveStatic(typeName);
+            if (target == null) return Err($"{typeName}.Instance is null (component not in scene)");
+
+            var ints = new List<object>();
+            for (int i = 2; i < args.Length; i++)
+                if (int.TryParse(args[i], out var v)) ints.Add(v);
+
+            var r = TryCall(target, method, ints.ToArray());
+            if (r is Exception ex) return Err($"{typeName}.{method}: {ex.GetType().Name}: {ex.Message}");
+            return new Dictionary<string, object>
+            {
+                ["ok"] = true,
+                ["did"] = $"ui {typeName}.{method}",
+                ["returned"] = r?.ToString(),
+            };
+        }
+
+
+
+        private static readonly HashSet<string> SafeCalls = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "BeginDay", "OnShutterOpened", "OnLateShutterOpen", "OpenShutter", "EndDay",
+            "CanStartDay", "CanEndDay", "CanSellItemFromTable", "CanBuyItemFromTable",
+            "CanDismissCurrentClient", "GetCurrentStoreAttractiveness", "DismissCurrentClient",
+            "SellAllItemFromTable", "BuyAllItemFromTable",
+        };
+
+        private static Dictionary<string, object> WhitelistedCall(object store, string[] args)
+        {
+            if (args.Length == 0) return Err("usage: call <MethodName> [intArg...]");
+            var method = args[0];
+            if (!SafeCalls.Contains(method))
+                return Err($"'{method}' is not in the exploration whitelist");
+
+            var ints = new List<object>();
+            for (int i = 1; i < args.Length; i++)
+                if (int.TryParse(args[i], out var v)) ints.Add(v);
+
+            var r = TryCall(store, method, ints.ToArray());
+            if (r is Exception ex) return Err($"{method}: {ex.GetType().Name}: {ex.Message}");
+            return new Dictionary<string, object>
+            {
+                ["ok"] = true,
+                ["did"] = "call " + method,
+                ["returned"] = r?.ToString(),
+            };
+        }
+
+        private static Dictionary<string, object> ReadField(object store, string[] args)
+        {
+            if (args.Length == 0) return Err("usage: read <field> | read <Type>.<field>");
+            var spec = args[0];
+            object target = store;
+            var field = spec;
+            if (spec.Contains("."))
+            {
+                var parts = spec.Split('.');
+                target = ResolveStatic(parts[0]);
+                field = parts[1];
+                if (target == null) return Err($"no instance of {parts[0]}");
+            }
+            var value = R.Get(target, field);
+            return new Dictionary<string, object>
+            {
+                ["ok"] = value != null,
+                ["field"] = spec,
+                ["value"] = value?.ToString(),
+                ["type"] = value?.GetType().Name,
+            };
         }
 
         // ---------- read-only ----------
