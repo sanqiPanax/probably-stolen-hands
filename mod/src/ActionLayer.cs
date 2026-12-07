@@ -337,16 +337,9 @@ namespace SpireHands
                 var name = R.Str(item, "name");
                 var price = R.Int(item, "unitValue");
 
-                bool fits = TryCallStatic("GraphUtils", "CanAccept", main, item) is bool ok && ok;
-                if (!fits)
-                {
-                    rows.Add(new Dictionary<string, object>
-                    {
-                        ["unique_id"] = itemUid, ["name"] = name, ["price"] = price,
-                        ["error"] = "does not fit in the main inventory (free space / shape)",
-                    });
-                    continue;
-                }
+                // Informational only. Whether buying is worth it, and whether to make room first,
+                // is the caller's decision — this layer must not refuse on its behalf.
+                bool fits = TryCallStatic("GraphUtils", "CanAccept", main, item) is bool fitOk && fitOk;
 
                 var buy = TryCall(store, "BuyItem", item);
                 if (buy is Exception bex)
@@ -371,7 +364,8 @@ namespace SpireHands
                 cashSpent += price;
                 rows.Add(new Dictionary<string, object>
                 {
-                    ["unique_id"] = itemUid, ["name"] = name, ["price"] = price, ["stored"] = stored,
+                    ["unique_id"] = itemUid, ["name"] = name, ["price"] = price,
+                    ["fits"] = fits, ["stored"] = stored,
                 });
             }
 
@@ -807,6 +801,7 @@ namespace SpireHands
                 ["cash"] = R.Int(store, "playerCash"),
                 ["client_arrived"] = R.Get(store, "isClientArrived") is bool b && b,
                 ["shutter_closed"] = ShutterClosed(),
+                ["attractiveness"] = TryCall(store, "GetCurrentStoreAttractiveness"),
                 ["counter_items"] = Inventory.CounterCount(),
                 ["back_items"] = Inventory.CountIn("backInv"),
                 ["negotiated_item"] = R.Str(R.Get(store, "currentNegociatedItem"), "name"),
