@@ -30,14 +30,28 @@ internal static class Program
         _managed = Path.GetFullPath(args[0]);
         var rest = args.Skip(1).ToArray();
 
+        // Optional: inspect a mod DLL instead of the game assembly.
+        var asmName = "Assembly-CSharp.dll";
+        var asmIdx = Array.IndexOf(rest, "--asm");
+        if (asmIdx >= 0 && asmIdx + 1 < rest.Length)
+        {
+            asmName = rest[asmIdx + 1];
+            rest = rest.Where((_, i) => i != asmIdx && i != asmIdx + 1).ToArray();
+        }
+
         AppDomain.CurrentDomain.AssemblyResolve += (_, e) =>
         {
             var simple = new AssemblyName(e.Name).Name + ".dll";
             var p = Path.Combine(_managed, simple);
-            return File.Exists(p) ? Assembly.LoadFrom(p) : null;
+            if (File.Exists(p)) return Assembly.LoadFrom(p);
+            // mod DLLs reference the game assemblies, which live in the game's Managed folder
+            var gameManaged = Environment.GetEnvironmentVariable("PS_GAME_MANAGED")
+                              ?? @"E:\steam\steamapps\common\Probably Stolen\Probably Stolen_Data\Managed";
+            var q = Path.Combine(gameManaged, simple);
+            return File.Exists(q) ? Assembly.LoadFrom(q) : null;
         };
 
-        var asm = Assembly.LoadFrom(Path.Combine(_managed, "Assembly-CSharp.dll"));
+        var asm = Assembly.LoadFrom(Path.Combine(_managed, asmName));
         Type[] types;
         try { types = asm.GetTypes(); }
         catch (ReflectionTypeLoadException ex) { types = ex.Types.Where(t => t != null).ToArray(); }

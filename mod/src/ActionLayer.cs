@@ -38,6 +38,30 @@ namespace SpireHands
                 case "list_services":
                     return ListServices(store);
 
+                case "list_inventory":
+                    return Inventory.List(60);
+
+                case "demand_scan":
+                    return Inventory.DemandScan(store, 40);
+
+                case "act.place_for_sale":
+                {
+                    if (args.Length == 0 || !int.TryParse(args[0], out var uid))
+                        return Err("usage: act.place_for_sale <uniqueId>");
+
+                    var item = Inventory.Find(uid);
+                    if (item == null)
+                        return Err($"no item with uniqueId {uid} (try op 'list_inventory')");
+
+                    var r = TryCall(store, "PlacedItemForSelling", item);
+                    if (r is Exception ex)
+                        return Err($"place_for_sale: {ex.GetType().Name}: {ex.Message}");
+
+                    var d = Ok($"place_for_sale {uid}");
+                    d["after"] = Status(store);
+                    return d;
+                }
+
                 case "act.set_service":
                     return SetService(store, args);
 
@@ -515,6 +539,10 @@ namespace SpireHands
             var field = t.GetField("instance", F) ?? t.GetField("Instance", F);
             return field?.GetValue(null);
         }
+
+        /// <summary>Public wrapper so other helpers (Inventory) can reuse the same invocation path.</summary>
+        public static object SafeCall(object target, string method, params object[] args) =>
+            TryCall(target, method, args);
 
         private static object TryCall(object target, string method, params object[] args)
         {
