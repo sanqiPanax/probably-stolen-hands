@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -99,10 +100,29 @@ namespace SpireHands
                 string line;
                 while ((line = reader.ReadLine()) != null)
                 {
-                    var op = line.Trim().ToLowerInvariant();
-                    if (op.Length == 0) continue;
-                    writer.WriteLine(op.StartsWith("dump") ? RunOnMain(Dump) : RunOnMain(() => Ping(op)));
+                    var parts = line.Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length == 0) continue;
+                    var op = parts[0];
+                    var args = parts.Skip(1).ToArray();
+                    writer.WriteLine(RunOnMain(() => Handle(op, args)));
                 }
+            }
+        }
+
+        private static string Handle(string op, string[] args)
+        {
+            if (op.Equals("dump", StringComparison.OrdinalIgnoreCase)) return Dump();
+            if (op.Equals("ping", StringComparison.OrdinalIgnoreCase)) return Ping(op);
+            try
+            {
+                var result = Actions.Dispatch(op, args);
+                if (Actions.IsAction(op))
+                    Debug.Log($"[SpireHands] {op} {string.Join(" ", args)} -> ok={result.GetValueOrDefault("ok")}");
+                return MiniJson.Write(result);
+            }
+            catch (Exception e)
+            {
+                return "{\"ok\":false,\"error\":" + MiniJson.Write(e.GetType().Name + ": " + e.Message) + "}";
             }
         }
 

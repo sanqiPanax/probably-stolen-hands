@@ -29,7 +29,12 @@ def ask(op: str) -> str:
 
 
 def main() -> int:
-    ops = sys.argv[1:] or ["ping", "dump"]
+    argv = sys.argv[1:]
+    if len(argv) > 1 and argv[0].lower().startswith("act."):
+        ops = [" ".join(argv)]          # act.bargain SellRaise 25  -> one line
+    else:
+        ops = argv or ["ping", "dump"]
+
     for op in ops:
         try:
             raw = ask(op)
