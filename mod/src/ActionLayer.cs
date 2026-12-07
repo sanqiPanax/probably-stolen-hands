@@ -102,6 +102,12 @@ namespace SpireHands
                 case "act.set_service":
                     return SetService(store, args);
 
+                case "act.end_of_day_open":
+                    return EndOfDayAction("OpenUI", "end_of_day_open");
+
+                case "act.end_of_day_confirm":
+                    return EndOfDayAction("OnEndDayButtonClick", "end_of_day_confirm");
+
                 case "act.open_shutter":
                     return Guarded(store, "CanStartDay", "OpenShutter", "open_shutter");
 
@@ -228,6 +234,24 @@ namespace SpireHands
             d["via"] = via;
             d["counter_items"] = Inventory.CounterCount();
             d["item_area"] = Inventory.AreaOf(uid);
+            return d;
+        }
+
+        /// <summary>
+        /// End-of-day panel entry points. They live on ``EndOfDayUIManager`` (a scene singleton),
+        /// not on PlayerStore: ``PlayerStore.EndDay()`` returns ok but does not advance the day.
+        /// </summary>
+        private static Dictionary<string, object> EndOfDayAction(string method, string label)
+        {
+            var manager = ResolveStatic("EndOfDayUIManager");
+            if (manager == null) return Err("EndOfDayUIManager is not in the scene (close the shop first)");
+
+            var r = TryCall(manager, method);
+            if (r is Exception ex) return Err($"{label}: {ex.GetType().Name}: {ex.Message}");
+
+            var d = Ok(label);
+            d["is_open"] = R.Get(manager, "IsOpen");
+            d["day"] = R.Int(R.Static("StoreStation", "instance"), "dayCounter");
             return d;
         }
 
