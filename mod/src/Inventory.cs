@@ -9,125 +9,146 @@ namespace SpireHands
     /// <summary>
     /// Inventory access.
     ///
-    /// Every shelf / counter / showcase in the shop is a GameInventory owned by the
-    /// MonoBehaviour ``EmporiumEntry`` (one property per area, matching the save's blobs).
-    /// GameInventory is a plain C# object, so Unity's FindObjectsOfType cannot see it —
-    /// we must go through EmporiumEntry.Instance.
+    /// Two independent sources, because neither alone is complete:
+    ///   * ``PlayerStore.gridInv`` — the player's own backpack (everything you carry)
+    ///   * ``EmporiumEntry`` properties — one GameGridInventory / GameSlotInventory per shop area
+    ///     (sales counter ``frontInvinv``, ``showcase``, machines, trashcan, ...)
     ///
-    /// GameItem exposes most of its state as auto-properties, so reads go field -> property ->
-    /// ``&lt;name&gt;k__BackingField``.
+    /// GameInventory is a plain C# object, so Unity's FindObjectsOfType cannot see it — we must
+    /// go through the singleton that owns it.
+    ///
+    /// Item state lives on GameItem as auto-properties (private ``&lt;x&gt;k__BackingField``), and the
+    /// runtime objects are subclasses whose base private fields are invisible to
+    /// ``Type.GetField``. All reads therefore go through ``R.Get``, which walks the base chain.
     /// </summary>
     internal static class Inventory
     {
-        private const BindingFlags F =
-            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+        /// <summary>Members that may hold this inventory's items; first one with real items wins.</summary>
+        private static readonly string[] ItemMembers = { "items", "childItems", "children", "currentItem" };
 
         private sealed class Area
         {
             public string Name;
             public object Inventory;
             public List<object> Items = new List<object>();
+            public string Member;
+            public int RawCount;
+            public int NullCount;
+            public string ElementType;
         }
 
-        private static object Prop(object obj, string name)
-        {
-            if (obj == null) return null;
-            try
-            {
-                var p = obj.GetType().GetProperty(name, F);
-                if (p != null && p.GetIndexParameters().Length == 0) return p.GetValue(obj);
-            }
-            catch { /* ignore */ }
-            return null;
-        }
-
-        /// <summary>Read a value that may be a field, a property, or an auto-property backing field.</summary>
-        private static object Val(object obj, string name)
-        {
-            if (obj == null) return null;
-            var v = R.Get(obj, name);
-            if (v != null) return v;
-            v = Prop(obj, name);
-            if (v != null) return v;
-            try
-            {
-                var bf = obj.GetType().GetField("<" + name + ">k__BackingField", F);
-                if (bf != null) return bf.GetValue(obj);
-            }
-            catch { /* ignore */ }
-            return null;
-        }
-
-        private static int IntVal(object obj, string name, int fallback = 0)
-        {
-            var v = Val(obj, name);
-            try { return v == null ? fallback : Convert.ToInt32(v); }
-            catch { return fallback; }
-        }
-
-        private static string StrVal(object obj, string name)
-        {
-            var v = Val(obj, name);
-            if (v == null) return null;
-            try { return Convert.ToString(v); }
-            catch { return null; }
-        }
-
-        private static object Emporium()
+        private static object EmporiumInstance()
         {
             var t = R.Type("EmporiumEntry");
             if (t == null) return null;
-            var p = t.GetProperty("Instance", F);
-            if (p != null) return p.GetValue(null);
-            var f = t.GetField("Instance", F) ?? t.GetField("instance", F);
-            return f?.GetValue(null);
+            var prop = t.GetProperty("Instance",
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+            if (prop != null) return prop.GetValue(null);
+            var field = t.GetField("Instance",
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
+                        ?? t.GetField("instance",
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+            return field?.GetValue(null);
         }
 
+        /// <summary>Every inventory we can reach, player backpack included.</summary>
         private static List<(string name, object inv)> AreaInventories()
         {
             var result = new List<(string, object)>();
-            var entry = Emporium();
-            if (entry == null) return result;
+            var seen = new HashSet<int>();
 
-            var invType = R.Type("GameInventory");
-            if (invType == null) return result;
-
-            foreach (var p in entry.GetType().GetProperties(F))
+            void Add(string name, object inv)
             {
-                if (p.GetIndexParameters().Length != 0) continue;
-                if (!invType.IsAssignableFrom(p.PropertyType)) continue;
+                if (inv == null) return;
+                if (!seen.Add(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(inv))) return;
+                result.Add((name, inv));
+            }
 
-                object value;
-                try { value = p.GetValue(entry); } catch { continue; }
-                if (value == null) continue;
+            // 1) the player's carried items
+            var store = R.Static("PlayerStore", "instance");
+            Add("backpack", R.Get(store, "gridInv"));
 
-                var name = p.Name.Replace("Element", "").Replace("Window", "");
-                result.Add((name, value));
+            // 2) the shop's own containers
+            var invType = R.Type("GameInventory");
+            var entry = EmporiumInstance();
+            if (entry != null && invType != null)
+            {
+                const BindingFlags F = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+                foreach (var p in entry.GetType().GetProperties(F))
+                {
+                    if (p.GetIndexParameters().Length != 0) continue;
+                    if (!invType.IsAssignableFrom(p.PropertyType)) continue;
+
+                    object value;
+                    try { value = p.GetValue(entry); } catch { continue; }
+                    Add(p.Name.Replace("Element", "").Replace("Window", ""), value);
+                }
             }
             return result;
+        }
+
+        /// <summary>Fill in one area's items, recording which member actually held them.</summary>
+        private static void LoadItems(Area area)
+        {
+            int bestRaw = -1;
+            string bestMember = null;
+
+            foreach (var member in ItemMembers)
+            {
+                var raw = R.Get(area.Inventory, member);
+                if (raw == null || raw is string) continue;
+
+                var items = new List<object>();
+                if (raw is IEnumerable seq)
+                {
+                    foreach (var it in seq) items.Add(it);
+                }
+                else
+                {
+                    items.Add(raw);                 // single-slot containers expose currentItem
+                }
+
+                int nonNull = items.Count(x => x != null);
+                if (nonNull > area.Items.Count)
+                {
+                    area.Items = items.Where(x => x != null).ToList();
+                    area.Member = member;
+                    area.RawCount = items.Count;
+                    area.NullCount = items.Count - nonNull;
+                    var first = area.Items.FirstOrDefault();
+                    area.ElementType = first?.GetType().Name;
+                }
+                if (nonNull > bestRaw)
+                {
+                    bestRaw = nonNull;
+                    bestMember = member;
+                }
+            }
+
+            if (area.Member == null)
+            {
+                // nothing readable: keep the diagnostics so debug_inv can explain why
+                area.Member = bestMember;
+                if (bestMember != null)
+                {
+                    var raw = R.Get(area.Inventory, bestMember) as IEnumerable;
+                    area.RawCount = raw?.Cast<object>().Count() ?? 0;
+                    area.NullCount = area.RawCount;
+                }
+            }
         }
 
         private static List<Area> Areas()
         {
             var areas = new List<Area>();
-            var seen = new HashSet<int>();
-
             foreach (var (name, inv) in AreaInventories())
             {
-                var id = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(inv);
-                if (!seen.Add(id)) continue;
-
-                var ident = StrVal(inv, "identifier");
+                var ident = R.Str(inv, "identifier");
                 var area = new Area { Name = string.IsNullOrEmpty(ident) ? name : ident, Inventory = inv };
-
-                var items = (Val(inv, "childItems") ?? Val(inv, "children")) as IEnumerable;
-                if (items != null)
-                    foreach (var it in items)
-                        if (it != null) area.Items.Add(it);
-
+                LoadItems(area);
                 areas.Add(area);
             }
-            return areas.OrderByDescending(a => a.Items.Count).ToList();
+            return areas;
         }
 
         public static Dictionary<string, object> List(int perAreaLimit)
@@ -137,16 +158,19 @@ namespace SpireHands
             {
                 ["area"] = a.Name,
                 ["count"] = a.Items.Count,
+                ["raw_count"] = a.RawCount,
+                ["member"] = a.Member,
                 ["items"] = a.Items.Take(perAreaLimit).Select(Describe).ToList(),
             }).ToList();
 
+            int total = areas.Sum(a => a.Items.Count);
             return new Dictionary<string, object>
             {
-                ["ok"] = areas.Count > 0,
+                ["ok"] = total > 0,
                 ["area_count"] = areas.Count,
-                ["total_items"] = areas.Sum(a => a.Items.Count),
+                ["total_items"] = total,
                 ["areas"] = payload,
-                ["error"] = areas.Count == 0 ? "EmporiumEntry.Instance missing (not in shop scene?)" : null,
+                ["error"] = total == 0 ? "no readable GameItem anywhere (try op 'debug_inv')" : null,
             };
         }
 
@@ -177,35 +201,68 @@ namespace SpireHands
         {
             foreach (var area in Areas())
                 foreach (var item in area.Items)
-                    if (IntVal(item, "uniqueId", -1) == uniqueId) return item;
+                    if (R.Int(item, "uniqueId", -1) == uniqueId) return item;
             return null;
+        }
+
+        /// <summary>Which area currently holds this item (diagnostics for move ops).</summary>
+        public static string AreaOf(int uniqueId)
+        {
+            foreach (var area in Areas())
+                foreach (var item in area.Items)
+                    if (R.Int(item, "uniqueId", -1) == uniqueId) return area.Name;
+            return null;
+        }
+
+        /// <summary>How many items sit on the sales counter (``frontInvinv``).</summary>
+        public static int CounterCount() => CountIn("frontInvinv");
+
+        public static int CountIn(string areaName)
+        {
+            foreach (var (name, inv) in AreaInventories())
+            {
+                if (!string.Equals(name, areaName, StringComparison.OrdinalIgnoreCase)) continue;
+                var raw = R.Get(inv, "items") ?? R.Get(inv, "childItems");
+                if (raw is IEnumerable seq) return seq.Cast<object>().Count(x => x != null);
+            }
+            return -1;
         }
 
         public static Dictionary<string, object> Debug()
         {
-            var rows = AreaInventories().Select(x => new Dictionary<string, object>
+            var rows = new List<object>();
+            foreach (var (name, inv) in AreaInventories())
             {
-                ["property"] = x.name,
-                ["type"] = x.inv.GetType().Name,
-                ["identifier"] = StrVal(x.inv, "identifier"),
-                ["items"] = (Val(x.inv, "childItems") as ICollection)?.Count ?? -1,
-                ["first_item_type"] = ((Val(x.inv, "childItems") as IEnumerable)?.Cast<object>().FirstOrDefault())?.GetType().Name,
-            }).ToList();
+                var area = new Area { Name = name, Inventory = inv };
+                LoadItems(area);
+                rows.Add(new Dictionary<string, object>
+                {
+                    ["property"] = name,
+                    ["type"] = inv.GetType().Name,
+                    ["identifier"] = R.Str(inv, "identifier"),
+                    ["member"] = area.Member,
+                    ["raw_count"] = area.RawCount,
+                    ["null_count"] = area.NullCount,
+                    ["items"] = area.Items.Count,
+                    ["element_type"] = area.ElementType,
+                });
+            }
 
             return new Dictionary<string, object>
             {
                 ["ok"] = rows.Count > 0,
-                ["emporium"] = Emporium() != null,
+                ["emporium"] = EmporiumInstance() != null,
                 ["areas"] = rows,
             };
         }
 
         private static Dictionary<string, object> Describe(object item) => new Dictionary<string, object>
         {
-            ["unique_id"] = IntVal(item, "uniqueId"),
-            ["name"] = StrVal(item, "name"),
-            ["value"] = IntVal(item, "unitValue"),
-            ["count"] = IntVal(item, "unitCount"),
+            ["unique_id"] = R.Int(item, "uniqueId"),
+            ["name"] = R.Str(item, "name"),
+            ["value"] = R.Long(item, "unitValue"),
+            ["count"] = R.Int(item, "unitCount"),
+            ["type"] = item.GetType().Name,
         };
     }
 }

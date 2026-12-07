@@ -19,6 +19,24 @@ internal static class Program
 {
     private static string _managed = "";
 
+    /// <summary>Render a type with its generic arguments — ``List`1`` alone hides the element type,
+    /// which is exactly what matters when guessing where a collection's items live.</summary>
+    private static string N(Type t)
+    {
+        if (t == null) return "?";
+        if (t.IsArray) return N(t.GetElementType()) + "[]";
+        if (t.IsByRef) return N(t.GetElementType()) + "&";
+        if (t.IsGenericType)
+        {
+            var name = t.Name;
+            var tick = name.IndexOf('`');
+            if (tick > 0) name = name.Substring(0, tick);
+            var args = string.Join(", ", t.GetGenericArguments().Select(N));
+            return $"{name}<{args}>";
+        }
+        return t.Name;
+    }
+
     private static void Main(string[] args)
     {
         if (args.Length < 2)
@@ -75,7 +93,7 @@ internal static class Program
                 int m = 0, f = 0;
                 try { m = t.GetMethods(AF).Length; } catch { }
                 try { f = t.GetFields(AF).Length; } catch { }
-                var bt = t.BaseType != null ? " : " + t.BaseType.Name : "";
+                var bt = t.BaseType != null ? " : " + N(t.BaseType) : "";
                 Console.WriteLine($"{t.FullName}{bt}  [methods={m} fields={f}]");
             }
         }
@@ -102,13 +120,13 @@ internal static class Program
                     if (count >= lim) break;
                     if (m is MethodInfo mi)
                     {
-                        var ps = string.Join(", ", mi.GetParameters().Select(p => p.ParameterType.Name + " " + p.Name));
-                        Console.WriteLine($"{t.Name}.{mi.Name}({ps}) -> {mi.ReturnType.Name}");
+                        var ps = string.Join(", ", mi.GetParameters().Select(p => N(p.ParameterType) + " " + p.Name));
+                        Console.WriteLine($"{t.Name}.{mi.Name}({ps}) -> {N(mi.ReturnType)}");
                     }
                     else
                     {
                         var fi = (FieldInfo)m;
-                        Console.WriteLine($"{t.Name}.{fi.Name} : {fi.FieldType.Name}");
+                        Console.WriteLine($"{t.Name}.{fi.Name} : {N(fi.FieldType)}");
                     }
                     count++;
                 }

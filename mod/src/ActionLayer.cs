@@ -48,28 +48,85 @@ namespace SpireHands
                     return Inventory.DemandScan(store, 40);
 
                 case "act.place_for_sale":
+                    return PlaceForSale(args);
+
+                case "act.sell_item":
                 {
-                    if (args.Length == 0 || !int.TryParse(args[0], out var uid))
-                        return Err("usage: act.place_for_sale <uniqueId>");
-
-                    var item = Inventory.Find(uid);
-                    if (item == null)
-                        return Err($"no item with uniqueId {uid} (try op 'list_inventory')");
-
-                    var r = TryCall(store, "PlacedItemForSelling", item);
-                    if (r is Exception ex)
-                        return Err($"place_for_sale: {ex.GetType().Name}: {ex.Message}");
-
-                    var d = Ok($"place_for_sale {uid}");
-                    d["after"] = Status(store);
-                    return d;
+                    if (args.Length == 0 || !int.TryParse(args[0], out var suid))
+                        return Err("usage: act.sell_item <uniqueId>");
+                    var sit = Inventory.Find(suid);
+                    if (sit == null) return Err($"no item with uniqueId {suid}");
+                    var sr = TryCall(store, "SellItem", sit);
+                    if (sr is Exception sex) return Err($"sell_item: {sex.GetType().Name}: {sex.Message}");
+                    var sd = Ok($"sell_item {suid}");
+                    sd["after"] = Status(store);
+                    return sd;
                 }
+
+                case "act.accept_barter":
+                {
+                    var br = TryCall(store, "AcceptBarter");
+                    if (br is Exception bex) return Err($"accept_barter: {bex.GetType().Name}: {bex.Message}");
+                    var bd = Ok("accept_barter");
+                    bd["after"] = Status(store);
+                    return bd;
+                }
+
+                case "act.client_offer_add":
+                {
+                    var ar = TryCall(store, "AddClientSellingItemToTable");
+                    if (ar is Exception aex) return Err($"client_offer_add: {aex.GetType().Name}: {aex.Message}");
+                    var ad = Ok("client_offer_add");
+                    ad["after"] = Status(store);
+                    return ad;
+                }
+
+                case "act.client_offer_remove":
+                {
+                    var rr = TryCall(store, "RemoveClientSellingItemFromTable");
+                    if (rr is Exception rex) return Err($"client_offer_remove: {rex.GetType().Name}: {rex.Message}");
+                    var rd = Ok("client_offer_remove");
+                    rd["after"] = Status(store);
+                    return rd;
+                }
+
+                case "act.remove_from_table":
+                    return MoveItem(args, "MoveItemToInventory", "remove_from_table", null);
+
+                case "act.move_to_showcase":
+                    return MoveItem(args, "MoveItemToDisplayCase", "move_to_showcase", null);
+
+                case "act.move_to_afterhours":
+                    return MoveItem(args, "MoveItemToAfterhours", "move_to_afterhours", null);
 
                 case "act.set_service":
                     return SetService(store, args);
 
                 case "act.open_shutter":
                     return Guarded(store, "CanStartDay", "OpenShutter", "open_shutter");
+
+                case "act.toggle_shutter":
+                    return ToggleShutter();
+
+                case "act.close_shop":
+                    return CloseShop();
+
+                case "act.buy_out_store":
+                {
+                    var can = TryCall(store, "CanBuyOutStore");
+                    if (can is bool canBuy && !canBuy)
+                        return Err("buy_out_store: CanBuyOutStore() == false");
+                    if (can is Exception canEx)
+                        return Err($"buy_out_store: precondition failed: {canEx.Message}");
+
+                    var bought = TryCall(store, "BuyOutStore");
+                    if (bought is Exception ex2)
+                        return Err($"buy_out_store: {ex2.GetType().Name}: {ex2.Message}");
+
+                    var d = Ok("buy_out_store");
+                    d["after"] = Status(store);
+                    return d;
+                }
 
                 case "act.begin_day":
                     // OpenShutter() only plays the shutter animation; BeginDay() is the real transition.
@@ -91,7 +148,9 @@ namespace SpireHands
                     return Guarded(store, "CanEndDay", "EndDay", "end_day");
 
                 case "act.sell_all":
-                    return Guarded(store, "CanSellItemFromTable", "SellAllItemFromTable", "sell_all");
+                    // CanSellItemFromTable takes a Boolean ignoreBudget — passing no argument made
+                    // TryCall return MissingMethodException, which the guard silently swallowed.
+                    return Guarded(store, "CanSellItemFromTable", "SellAllItemFromTable", "sell_all", false);
 
                 case "act.buy_all":
                     return Guarded(store, "CanBuyItemFromTable", "BuyAllItemFromTable", "buy_all");
@@ -133,8 +192,106 @@ namespace SpireHands
             }
         }
 
-        // ---------- UI layer (the real entry points live here) ----------
+        /// <summary>
+        /// Move one item between containers through the game's own modding facade
+        /// (``ModHelper.MoveItemTo*``). These are static helpers the game ships for mods, so no
+        /// UI drag simulation is involved. The legacy instance method (``PlacedItemForSelling``)
+        /// is only a fallback: it is a *notification hook* and NREs when called as an action.
+        /// </summary>
+        private static Dictionary<string, object> MoveItem(string[] args, string modHelperMethod,
+            string label, string legacyMethod)
+        {
+            if (args.Length == 0 || !int.TryParse(args[0], out var uid))
+                return Err($"usage: act.{label} <uniqueId>");
 
+            var item = Inventory.Find(uid);
+            if (item == null)
+                return Err($"no item with uniqueId {uid} (try op 'list_inventory')");
+
+            var r = TryCallStatic("ModHelper", modHelperMethod, item);
+            string via = "ModHelper." + modHelperMethod;
+
+            if (r is Exception first)
+            {
+                if (legacyMethod == null)
+                    return Err($"{label}: {first.GetType().Name}: {first.Message}");
+
+                var store = R.Static("PlayerStore", "instance");
+                r = TryCall(store, legacyMethod, item);
+                via = legacyMethod;
+                if (r is Exception second)
+                    return Err($"{label}: {first.GetType().Name}: {first.Message}; " +
+                               $"fallback {legacyMethod}: {second.GetType().Name}: {second.Message}");
+            }
+
+            var d = Ok($"{label} {uid}");
+            d["via"] = via;
+            d["counter_items"] = Inventory.CounterCount();
+            d["item_area"] = Inventory.AreaOf(uid);
+            return d;
+        }
+
+        /// <summary>Call a method on a static type (``ModHelper`` is a static facade).</summary>
+        private static object TryCallStatic(string typeName, string method, params object[] args)
+        {
+            var t = R.Type(typeName);
+            if (t == null) return new TypeLoadException(typeName + " not found");
+            try
+            {
+                var mi = t.GetMethods(F)
+                    .FirstOrDefault(m => m.Name == method && m.GetParameters().Length == args.Length);
+                if (mi == null) return new MissingMethodException($"{typeName}.{method}/{args.Length}");
+                return mi.Invoke(null, args);
+            }
+            catch (TargetInvocationException ex) { return ex.InnerException ?? ex; }
+            catch (Exception ex) { return ex; }
+        }
+
+        /// <summary>
+        /// Put one item on the **negotiation table** and register it as an offer.
+        ///
+        /// Where the item has to go is the whole trick (read from the IL, not guessed):
+        ///   store.NegociationUIManager.OnBackCounter(item)  ==  item.parentInventory == backInvinvElement
+        ///   PlayerStore.SellItemFromTable()  bails out when backInvinvElement.childItems.Count == 0
+        ///   PlayerStore.CanSellItemFromTable(ignoreBudget) == CanSellThisItem(currentNegociatedItem, ...)
+        ///
+        /// So: move to the BACK counter, then call PlacedItemForSelling so the negotiation UI
+        /// picks the item up and ``currentNegociatedItem`` points at it. frontInvinv is a
+        /// different surface; moving there leaves every downstream check false.
+        /// </summary>
+        private static Dictionary<string, object> PlaceForSale(string[] args)
+        {
+            if (args.Length == 0 || !int.TryParse(args[0], out var uid))
+                return Err("usage: act.place_for_sale <uniqueId>");
+
+            var store = R.Static("PlayerStore", "instance");
+            var item = Inventory.Find(uid);
+            if (item == null) return Err($"no item with uniqueId {uid} (try op 'list_inventory')");
+
+            var moved = TryCallStatic("ModHelper", "MoveItemToBackCounter", item);
+            string via = "MoveItemToBackCounter";
+            if (moved is Exception backEx)
+            {
+                moved = TryCallStatic("ModHelper", "MoveItemToFrontCounter", item);
+                via = "MoveItemToFrontCounter (back failed: " + backEx.Message + ")";
+                if (moved is Exception frontEx) return Err($"place_for_sale: {frontEx.GetType().Name}: {frontEx.Message}");
+            }
+
+            var notify = TryCall(store, "PlacedItemForSelling", item);
+            var d = Ok($"place_for_sale {uid}");
+            d["via"] = via;
+            d["notify"] = notify is Exception nex ? nex.GetType().Name + ": " + nex.Message : "ok";
+            var neg = R.Get(store, "currentNegociatedItem");
+            d["negotiated"] = R.Str(neg, "name");
+            d["negotiated_id"] = R.Int(neg, "uniqueId", -1);
+            d["back_items"] = Inventory.CountIn("backInv");
+            d["counter_items"] = Inventory.CounterCount();
+            d["can_sell"] = AsBool(TryCall(store, "CanSellItemFromTable", false));
+            d["can_sell_ignore_budget"] = AsBool(TryCall(store, "CanSellItemFromTable", true));
+            return d;
+        }
+
+        // ---------- UI layer (the real entry points live here) ----------
         // UI components are singletons with an ``Instance`` property; the shop door state
         // lives on StoreShutterButton, not on PlayerStore.
         private static readonly Dictionary<string, HashSet<string>> BuiltInUiWhitelist =
@@ -447,9 +604,15 @@ namespace SpireHands
                 ["day"] = R.Int(R.Static("StoreStation", "instance"), "dayCounter"),
                 ["cash"] = R.Int(store, "playerCash"),
                 ["client_arrived"] = R.Get(store, "isClientArrived") is bool b && b,
+                ["shutter_closed"] = ShutterClosed(),
+                ["counter_items"] = Inventory.CounterCount(),
+                ["back_items"] = Inventory.CountIn("backInv"),
+                ["negotiated_item"] = R.Str(R.Get(store, "currentNegociatedItem"), "name"),
+                ["negotiated_value"] = R.Long(R.Get(store, "currentNegociatedItem"), "unitValue"),
                 ["can_start_day"] = AsBool(TryCall(store, "CanStartDay")),
                 ["can_end_day"] = AsBool(TryCall(store, "CanEndDay")),
                 ["can_sell_from_table"] = AsBool(TryCall(store, "CanSellItemFromTable", false)),
+                ["can_sell_ignore_budget"] = AsBool(TryCall(store, "CanSellItemFromTable", true)),
                 ["can_buy_from_table"] = AsBool(TryCall(store, "CanBuyItemFromTable")),
                 ["can_dismiss_client"] = AsBool(TryCall(store, "CanDismissCurrentClient")),
             };
@@ -490,11 +653,14 @@ namespace SpireHands
 
         // ---------- calls ----------
 
-        private static Dictionary<string, object> Guarded(object store, string canMethod, string doMethod, string label)
+        private static Dictionary<string, object> Guarded(object store, string canMethod, string doMethod,
+            string label, params object[] canArgs)
         {
-            var can = TryCall(store, canMethod);
+            var can = TryCall(store, canMethod, canArgs);
             if (can is bool ok && !ok)
                 return Err($"{label}: precondition {canMethod}() == false");
+            if (can is Exception guardEx)
+                return Err($"{label}: precondition {canMethod}() failed: {guardEx.Message}");
 
             var r = TryCall(store, doMethod);
             if (r is Exception ex)
@@ -503,6 +669,66 @@ namespace SpireHands
             var d = Ok(label);
             d["after"] = Status(store);
             return d;
+        }
+
+        /// <summary>Shop door state lives on ``StoreShutterButton.isClosed`` (a field), not on PlayerStore.</summary>
+        public static bool? ShutterClosed()
+        {
+            var btn = ResolveStatic("StoreShutterButton");
+            if (btn == null) return null;
+            return R.Get(btn, "isClosed") is bool closed ? closed : (bool?)null;
+        }
+
+        /// <summary>
+        /// Open when closed, ask for confirmation when open. ``OnClick`` is a toggle and cannot be
+        /// used blindly: on an open shop it raises a "really close?" modal.
+        /// </summary>
+        private static Dictionary<string, object> ToggleShutter()
+        {
+            var btn = ResolveStatic("StoreShutterButton");
+            if (btn == null) return Err("StoreShutterButton is not in the scene");
+            var closed = ShutterClosed();
+
+            if (closed == true)
+            {
+                var r = TryCall(btn, "OpenShutter");
+                if (r is Exception ex) return Err($"toggle_shutter/open: {ex.GetType().Name}: {ex.Message}");
+                return new Dictionary<string, object>
+                {
+                    ["ok"] = true, ["did"] = "open_shutter", ["was_closed"] = true,
+                    ["shutter_closed"] = ShutterClosed(),
+                };
+            }
+
+            var ask = TryCall(btn, "ShowConfirmCloseUI");
+            if (ask is Exception askEx) return Err($"toggle_shutter/confirm: {askEx.GetType().Name}: {askEx.Message}");
+            return new Dictionary<string, object>
+            {
+                ["ok"] = true, ["did"] = "show_confirm_close_ui", ["was_closed"] = false,
+                ["needs_confirm"] = true, ["shutter_closed"] = ShutterClosed(),
+            };
+        }
+
+        /// <summary>
+        /// Close the shop without going through the choice-bubble index assumption:
+        /// try ``EndAndClose`` first, fall back to the confirm modal.
+        /// </summary>
+        private static Dictionary<string, object> CloseShop()
+        {
+            var btn = ResolveStatic("StoreShutterButton");
+            if (btn == null) return Err("StoreShutterButton is not in the scene");
+            if (ShutterClosed() == true)
+                return new Dictionary<string, object> { ["ok"] = true, ["did"] = "already_closed", ["shutter_closed"] = true };
+
+            var r = TryCall(btn, "EndAndClose");
+            if (r is Exception ex) return Err($"close_shop: {ex.GetType().Name}: {ex.Message}");
+
+            return new Dictionary<string, object>
+            {
+                ["ok"] = true, ["did"] = "end_and_close",
+                ["shutter_closed"] = ShutterClosed(),
+                ["needs_confirm"] = ShutterClosed() != true,
+            };
         }
 
         private static Dictionary<string, object> Call(object target, string method, string label, params object[] args)

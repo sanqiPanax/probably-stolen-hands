@@ -50,6 +50,7 @@ namespace SpireHands
                 ["risk"] = Risk(sec, store),
                 ["shop"] = new Dictionary<string, object>
                 {
+                    ["shutter_closed"] = Actions.ShutterClosed(),
                     ["attractiveness_raw"] = R.Int(store, "baseStoreAttractiveness")
                                             + R.Int(store, "projectorAttractivenessBonus"),
                     ["days_without_insurance"] = R.Int(store, "dayWithoutInsurance"),
@@ -64,23 +65,13 @@ namespace SpireHands
 
         private static Dictionary<string, object> Risk(object sec, object store)
         {
+            // §3 firewall: only the *current* public risk is exported. The historical total
+            // (crimeAmountTotal) and the eight internal accumulators are engine bookkeeping the
+            // player never sees, so they stay inside the game.
             var risk = new Dictionary<string, object>
             {
                 ["evidence"] = R.Int(sec, "evidenceLevel"),
-                ["state"] = R.Int(sec, "state"),
                 ["crime_now"] = CrimeMap(sec, "crimeAmount"),
-                ["crime_historical"] = CrimeMap(sec, "crimeAmountTotal"),
-                ["trackers"] = new Dictionary<string, object>
-                {
-                    ["dirty_water"] = R.Int(sec, "dirtyWaterTracker"),
-                    ["mislabeled_water"] = R.Int(sec, "mislabeledWaterTracker"),
-                    ["bad_chem_fraud"] = R.Int(sec, "badChemTrackerFraud"),
-                    ["bad_chem_endangerment"] = R.Int(sec, "badChemTrackerEndangerment"),
-                    ["bribe"] = R.Int(sec, "bribeTracker"),
-                    ["bad_ammo"] = R.Int(sec, "badAmmoTracker"),
-                    ["legal_ammo"] = R.Int(sec, "badAmmoTrackerLegal"),
-                    ["endangerment_item"] = R.Int(sec, "endangermentItemTracker"),
-                },
                 ["reputation"] = Reputations(store),
             };
             return risk;
@@ -123,12 +114,21 @@ namespace SpireHands
                 ["being_arrested"] = R.Get(store, "isClientBeingArrested") is bool a && a,
             };
 
+            // Identity is only legal for the client who is already standing in front of you (§3).
+            if (client["arrived"] is bool arrived && arrived)
+            {
+                var instance = R.Get(store, "currentClientInstance");
+                var sc = R.Get(instance, "storeClient") ?? R.Get(store, "storeClientData");
+                client["display_name"] = R.Str(sc, "displayName");
+                client["faction"] = R.Str(sc, "clientFaction");
+            }
+
             var negotiated = R.Get(store, "currentNegociatedItem");
             client["negotiating"] = negotiated != null;
             if (negotiated != null)
             {
                 client["negotiated_item"] = R.Str(negotiated, "name");
-                client["negotiated_unit_value"] = R.Int(negotiated, "unitValue");
+                client["negotiated_unit_value"] = R.Long(negotiated, "unitValue");
             }
             return client;
         }

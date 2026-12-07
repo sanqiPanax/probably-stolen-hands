@@ -27,3 +27,6 @@ mod/refs/*.dll
 # .NET tool build output
 tools/**/bin/
 tools/**/obj/
+
+# Throwaway probe output
+_tmp_*

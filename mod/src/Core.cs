@@ -113,8 +113,39 @@ namespace SpireHands
             System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic |
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static;
 
-        private static readonly Dictionary<string, System.Reflection.FieldInfo> Cache =
-            new Dictionary<string, System.Reflection.FieldInfo>();
+        /// <summary>One resolved member: a field (or auto-property backing field) and/or a property.</summary>
+        private sealed class Binding
+        {
+            public System.Reflection.FieldInfo Field;
+            public System.Reflection.PropertyInfo Prop;
+        }
+
+        private static readonly Dictionary<string, Binding> Cache = new Dictionary<string, Binding>();
+
+        /// <summary>
+        /// Resolve ``name`` on ``t`` **walking the base chain**.
+        /// ``Type.GetField`` does not return private members declared on a base class, so a
+        /// GameItem subclass would otherwise expose none of GameItem's ``&lt;x&gt;k__BackingField``
+        /// members — that is exactly how every item name came back null on 2026-12-07.
+        /// </summary>
+        private static Binding Resolve(Type t, string name)
+        {
+            var key = t.FullName + "::" + name;
+            if (Cache.TryGetValue(key, out var cached)) return cached;
+
+            var b = new Binding();
+            var backing = "<" + name + ">k__BackingField";
+            for (var cur = t; cur != null && cur != typeof(object); cur = cur.BaseType)
+            {
+                b.Field = cur.GetField(name, F) ?? cur.GetField(backing, F);
+                if (b.Field != null) break;
+
+                var p = cur.GetProperty(name, F);
+                if (p != null && p.GetIndexParameters().Length == 0) { b.Prop = p; break; }
+            }
+            Cache[key] = b;
+            return b;
+        }
 
         public static Type Type(string fullName)
         {
@@ -126,31 +157,35 @@ namespace SpireHands
         {
             var t = Type(typeName);
             if (t == null) return null;
-            var key = typeName + "::" + field;
-            if (!Cache.TryGetValue(key, out var fi))
-            {
-                fi = t.GetField(field, F);
-                Cache[key] = fi;
-            }
-            return fi?.GetValue(null);
+            var b = Resolve(t, field);
+            try { return b.Field?.GetValue(null); } catch { return null; }
         }
 
         public static object Get(object obj, string field, object fallback = null)
         {
-            if (obj == null) return fallback;
-            var t = obj.GetType();
-            var key = t.FullName + "::" + field;
-            if (!Cache.TryGetValue(key, out var fi))
-            {
-                fi = t.GetField(field, F);
-                if (fi == null) return fallback;
-                Cache[key] = fi;
-            }
-            try { return fi.GetValue(obj); } catch { return fallback; }
+            if (obj == null || string.IsNullOrEmpty(field)) return fallback;
+            var b = Resolve(obj.GetType(), field);
+            try { if (b.Field != null) return b.Field.GetValue(obj); } catch { /* ignore */ }
+            try { if (b.Prop != null) return b.Prop.GetValue(obj); } catch { /* ignore */ }
+            return fallback;
+        }
+
+        /// <summary>Numeric read that survives Int64/Byte/enum members (``unitValue`` is Int64).</summary>
+        public static long Long(object obj, string field, long fallback = 0)
+        {
+            var v = Get(obj, field);
+            if (v == null) return fallback;
+            try { return Convert.ToInt64(v, CultureInfo.InvariantCulture); }
+            catch { return fallback; }
         }
 
         public static int Int(object obj, string field, int fallback = 0)
-            => Get(obj, field) is int i ? i : fallback;
+        {
+            var v = Get(obj, field);
+            if (v == null) return fallback;
+            try { return (int)Convert.ToInt64(v, CultureInfo.InvariantCulture); }
+            catch { return fallback; }
+        }
 
         public static string Str(object obj, string field, string fallback = null)
             => Get(obj, field) as string ?? fallback;
